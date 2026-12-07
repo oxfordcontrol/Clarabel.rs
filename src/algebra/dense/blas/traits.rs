@@ -6,6 +6,13 @@ cfg_if::cfg_if! {
         // imports via scipy 
         use crate::python::pyblas::*;
     }
+    else if #[cfg(feature = "sdp-r")] {
+        // R's BLAS/LAPACK, linked via blas-src/r and lapack-src/r,
+        // declared with Fortran's hidden string lengths
+        extern crate blas_src;
+        extern crate lapack_src;
+        use super::rblas::*;
+    }
     else {
         // standard imports via blas-lapack-rs crates 
         extern crate blas_src;
