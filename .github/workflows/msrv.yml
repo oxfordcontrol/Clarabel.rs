@@ -22,6 +22,13 @@ jobs:
           - beta
     steps:
       - uses: actions/checkout@v4
+      # cargo 1.70 ignores rust-version when resolving, so use stable cargo
+      # to pick dependency versions that still support our MSRV
+      - name: Generate MSRV compatible Cargo.lock
+        if: matrix.toolchain == '1.70.0'
+        run: cargo +stable generate-lockfile
+        env:
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
       - run: rustup update ${{ matrix.toolchain }} && rustup default ${{ matrix.toolchain }}
       - run: cargo build --verbose
       - run: cargo test --verbose
