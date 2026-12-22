@@ -438,54 +438,81 @@ where
 // Primal Power cone: s1^{α}s2^{1-α} ≥ s3, s1,s2 ≥ 0
 // Dual Power cone: (z1/α)^{α} * (z2/(1-α))^{1-α} ≥ z3, z1,z2 ≥ 0
 
-// Newton-Raphson method:
-// solve a one-dimensional equation f(x) = 0
-// x(k+1) = x(k) - f(x(k))/f'(x(k))
-// When we initialize x0 such that 0 < x0 < x*,
-// the Newton-Raphson method converges quadratically
+// Compute g3, the last element of the primal gradient, for s3 > 0.
+// With δ = ϕ/s3^2 - 1, the product u = s3*g3 is the root of
+//
+// f(u) = 2α*log(1 + 1/(α*(u+1))) + 2(1-α)*log(1 + 1/((1-α)*(u+1)))
+//         + log(1 + 1/(u*(u+2))) - log(1 + δ)
+//
+// which is decreasing and convex, so the Newton-Raphson method converges
+// monotonically from any starting point to the left of the root.  Since
+// α and 1-α are less than 1, f(u) > log(1 + 2/u) - log(1 + δ).  The right
+// hand side is zero at u = 2/δ, so this point is to the left of the root.
 
 fn _newton_raphson_powcone<T>(s3: T, phi: T, α: T) -> T
 where
     T: FloatT,
 {
+    let one = T::one();
     let two: T = (2.).as_T();
-    let three: T = (3.).as_T();
+    let β = one - α;
 
-    // init point x0: since our dual barrier has an additional
-    // shift -2α*log(α) - 2(1-α)*log(1-α) > 0 in f(x),
-    // the previous selection is still feasible, i.e. f(x0) > 0
+    // δ = ϕ/s3^2 - 1 > 0 in the interior of the cone
+    let δ = (phi - s3 * s3) / (s3 * s3);
+    let mut u = two / δ;
 
-    let x0 =
-        -s3.recip() + (s3 * two + T::sqrt((phi * phi) / (s3 * s3) + phi * three)) / (phi - s3 * s3);
+    for _ in 0..100 {
+        let u1 = u + one;
+        let uu2 = u * (u + two);
 
-    // additional shift due to the choice of dual barrier
-    let t0 = -two * α * (α.logsafe()) - two * (T::one() - α) * (T::one() - α).logsafe();
+        let f0 = two * α * (α * u1).recip().ln_1p()
+            + two * β * (β * u1).recip().ln_1p()
+            + uu2.recip().ln_1p()
+            - δ.ln_1p();
 
-    // function for f(x) = 0
-    let f0 = {
-        |x: T| -> T {
-            let two = (2.).as_T();
-            let t1 = x * x;
-            let t2 = (x * two) / s3;
-            two * α * (two * α * t1 + (T::one() + α) * t2).logsafe()
-                + two * (T::one() - α) * (two * (T::one() - α) * t1 + (two - α) * t2).logsafe()
-                - phi.logsafe()
-                - (t1 + t2).logsafe()
-                - two * t2.logsafe()
-                + t0
+        // first derivative, always negative
+        let f1 = -(two / u1) * ((u1 + α.recip()).recip() + (u1 + β.recip()).recip() + uu2.recip());
+
+        let du = -f0 / f1;
+        u += du;
+
+        // stop if this step was small, or not positive due to rounding
+        let is_progressing = du > T::epsilon().sqrt() * u;
+        if !is_progressing {
+            break;
         }
-    };
+    }
 
-    // first derivative
-    let f1 = {
-        |x: T| -> T {
-            let two = (2.).as_T();
-            let t1 = x * x;
-            let t2 = (two * x) / s3;
-            (α * α * two) / (α * x + (T::one() + α) / s3)
-                + ((T::one() - α) * two) * (T::one() - α) / ((T::one() - α) * x + (two - α) / s3)
-                - ((x + s3.recip()) * two) / (t1 + t2)
+    u / s3
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_gradient_primal() {
+        // the gradients of a barrier and its conjugate are inverse maps, up
+        // to sign, so the dual gradient at z = -g(s) should be -s
+        let mut K = PowerCone::<f64>::new(0.5);
+
+        for i in 1..20 {
+            K.α = 0.05 * (i as f64);
+
+            for (s1, s2) in [(1f64, 1f64), (0.02, 3.0), (40.0, 0.5), (1e4, 1e2)] {
+                for r in [1e-12, 1e-8, 1e-3, 0.3, 0.8, 1.0 - 1e-3, 1.0 - 1e-8] {
+                    for sgn in [-1.0, 1.0] {
+                        let s = [s1, s2, sgn * r * s1.powf(K.α) * s2.powf(1.0 - K.α)];
+
+                        let z = K.gradient_primal(&s).map(|gi| -gi);
+                        K.update_dual_grad_H(&z);
+
+                        for (g, s) in K.grad.iter().zip(&s) {
+                            assert!((g + s).abs() <= 1e-6 * s.abs(), "α = {}, s = {}", K.α, s);
+                        }
+                    }
+                }
+            }
         }
-    };
-    newton_raphson_onesided(x0, f0, f1)
+    }
 }
