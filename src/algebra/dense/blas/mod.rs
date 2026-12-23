@@ -1,3 +1,6 @@
+// R's BLAS/LAPACK with Fortran's hidden string lengths (see rblas.rs)
+#[cfg(all(feature = "sdp-r", not(sdp_pyblas)))]
+mod rblas;
 mod traits;
 pub(crate) use traits::*;
 mod cholesky;
