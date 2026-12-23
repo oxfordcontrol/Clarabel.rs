@@ -26,6 +26,13 @@ pub(crate) struct Presolver<T> {
     //record of reduced constraints for NN cones with inf bounds
     pub(crate) reduce_map: Option<PresolverRowReductionIndex>,
 
+    // verified Farkas certificate if presolve proved primal infeasibility
+    // (length = mfull, normalized so that b^T z = -1)
+    pub(crate) infeasibility_certificate: Option<Vec<T>>,
+
+    // verified ||A^T z||_2 / max(1, ||z||_2) for the infeasibility certificate
+    pub(crate) infeasibility_residual: T,
+
     // size of original and reduced RHS, respectively
     pub(crate) mfull: usize,
     pub(crate) mreduced: usize,
@@ -43,26 +50,45 @@ where
 {
     /// create a new presolver object
     pub(crate) fn new(
-        _A: &CscMatrix<T>,
+        A: &CscMatrix<T>,
         b: &[T],
         cones: &[SupportedConeT<T>],
-        _settings: &DefaultSettings<T>,
+        settings: &DefaultSettings<T>,
+        infbound: f64,
     ) -> Self {
-        let infbound = crate::get_infinity();
-
         // make copy of cones to protect from user interference
         let init_cones = cones.to_vec();
         let mfull = b.len();
 
         let (reduce_map, mreduced) = make_reduction_map(cones, b, infbound.as_T());
 
+        let (infeasibility_certificate, infeasibility_residual) =
+            match presolver_infeasibility::detect_linear_infeasibility(
+                A,
+                b,
+                cones,
+                reduce_map.as_ref(),
+                infbound.as_T(),
+                settings,
+            ) {
+                Some((cert, res)) => (Some(cert), res),
+                None => (None, T::zero()),
+            };
+
         Self {
             _init_cones: init_cones,
             reduce_map,
+            infeasibility_certificate,
+            infeasibility_residual,
             mfull,
             mreduced,
             infbound,
         }
+    }
+
+    /// true if the presolver proved primal infeasibility
+    pub(crate) fn is_infeasible(&self) -> bool {
+        self.infeasibility_certificate.is_some()
     }
 
     /// true if the presolver has reduced the problem

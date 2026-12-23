@@ -11,7 +11,7 @@ use std::io::Write;
 use super::*;
 use crate::solver::core::{
     cones::{CompositeCone, Cone},
-    traits::InfoPrint,
+    traits::{InfoPrint, ProblemData},
 };
 use std::time::Duration;
 
@@ -67,12 +67,25 @@ where
         let out = &mut self.stream;
 
         if let Some(ref presolver) = data.presolver {
-            writeln!(
-                out,
-                "\npresolve: removed {} constraints",
-                presolver.count_reduced()
-            )?;
+            if presolver.is_infeasible() {
+                writeln!(out, "\npresolve: problem proven primal infeasible")?;
+            } else {
+                writeln!(
+                    out,
+                    "\npresolve: removed {} constraints",
+                    presolver.count_reduced()
+                )?;
+            }
         }
+
+        // The solver holds no cones if presolve proved infeasibility
+        let retained_cones;
+        let cones = if data.is_presolve_infeasible() {
+            retained_cones = CompositeCone::new(&data.cones);
+            &retained_cones
+        } else {
+            cones
+        };
 
         #[cfg(feature = "sdp")]
         if let Some(ref chordal_info) = data.chordal_info {
@@ -195,7 +208,9 @@ where
         writeln!(out, "settings:")?;
 
         write!(out, "  linear algebra: ")?;
-        if self.linsolver.direct {
+        if self.linsolver.name.is_empty() {
+            write!(out, "not initialized, ")?;
+        } else if self.linsolver.direct {
             write!(out, "direct / {}, ", self.linsolver.name)?;
         } else {
             write!(out, "indirect / {}, ", self.linsolver.name)?;

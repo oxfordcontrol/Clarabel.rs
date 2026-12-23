@@ -354,7 +354,12 @@ where
             self.status = solved_status;
         //PJG hardcoded factor 1000 here should be fixed
         } else if self.ktratio > tol_ktratio.recip() * (1000.0).as_T() {
-            if self.is_primal_infeasible(residuals, tol_infeas_abs, tol_infeas_rel) {
+            if Self::is_primal_infeasible(
+                self.res_primal_inf,
+                residuals.dot_bz,
+                tol_infeas_abs,
+                tol_infeas_rel,
+            ) {
                 self.status = pinf_status;
             } else if self.is_dual_infeasible(residuals, tol_infeas_abs, tol_infeas_rel) {
                 self.status = dinf_status;
@@ -368,14 +373,13 @@ where
             && (self.res_dual < tol_feas)
     }
 
-    fn is_primal_infeasible(
-        &self,
-        residuals: &DefaultResiduals<T>,
+    pub(super) fn is_primal_infeasible(
+        res_primal_inf: T,
+        dot_bz: T,
         tol_infeas_abs: T,
         tol_infeas_rel: T,
     ) -> bool {
-        (residuals.dot_bz < -tol_infeas_abs)
-            && (self.res_primal_inf < -tol_infeas_rel * residuals.dot_bz)
+        (dot_bz < -tol_infeas_abs) && (res_primal_inf < -tol_infeas_rel * dot_bz)
     }
 
     fn is_dual_infeasible(

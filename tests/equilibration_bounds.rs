@@ -66,8 +66,11 @@ fn test_equilibrate_upper_bound() {
 
     A.nzval[0] = 1e+15;
 
+    // This mutated matrix is provably primal infeasible; disable presolve so
+    // equilibration scaling bounds and the MaxIterations path are exercised.
     let settings = DefaultSettingsBuilder::default()
         .max_iter(10)
+        .presolve_enable(false)
         .build()
         .unwrap();
 
@@ -89,7 +92,12 @@ fn test_equilibrate_upper_bound() {
 #[test]
 fn test_equilibrate_zero_rows() {
     let (P, c, mut A, b, cones) = equilibration_test_data();
-    let settings = DefaultSettings::default();
+    // Zeroing A makes row 0 (0 <= -1) primal infeasible; disable presolve so
+    // zero-row equilibration scaling is exercised.
+    let settings = DefaultSettingsBuilder::default()
+        .presolve_enable(false)
+        .build()
+        .unwrap();
 
     A.nzval.set(0.0);
 
@@ -99,5 +107,6 @@ fn test_equilibrate_zero_rows() {
 
     let e = &solver.data.equilibration.e;
 
+    assert!(!e.is_empty());
     assert!(e.iter().all(|&v| v == 1.));
 }

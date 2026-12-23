@@ -12,6 +12,7 @@ mod info;
 mod info_print;
 mod kktsystem;
 mod presolver;
+mod presolver_infeasibility;
 mod problemdata;
 mod residuals;
 mod settings;

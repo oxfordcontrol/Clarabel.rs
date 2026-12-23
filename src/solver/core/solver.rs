@@ -138,6 +138,7 @@ where
     pub(crate) settings: SE, // not public to avoid unchecked modifications
     pub timers: Option<Timers>,
     pub(crate) callbacks: SolverCallbacks<I, I::FFI>,
+    pub(crate) on_settings_update: Option<fn(&mut Self, SE)>,
     pub(crate) phantom: std::marker::PhantomData<T>,
 }
 
@@ -204,9 +205,16 @@ where
         &self.settings
     }
 
+    /// Apply validated settings, delegating to an implementation-specific hook
+    /// when cached setup state may need to be rebuilt. Invalid updates leave
+    /// the solver intact.
     pub fn update_settings(&mut self, settings: SE) -> Result<(), SettingsError> {
         settings.validate_as_update(&self.settings)?;
-        self.settings = settings;
+        if let Some(hook) = self.on_settings_update {
+            hook(self, settings);
+        } else {
+            self.settings = settings;
+        }
         Ok(())
     }
 }
@@ -256,10 +264,26 @@ where
         notimeit! {timers; {
             _print_banner(self.info.print_target(), self.settings.core().verbose).unwrap();
             self.info.print_configuration(&self.settings, &self.data, &self.cones).unwrap();
-            self.info.print_status_header(&self.settings).unwrap();
+            if !self.data.is_presolve_infeasible() {
+                self.info.print_status_header(&self.settings).unwrap();
+            }
         }}
 
         self.info.reset(&mut timers);
+
+        if self.data.is_presolve_infeasible() {
+            self.info.set_status(SolverStatus::PrimalInfeasible);
+            timeit! {timers => "post-process"; {
+                self.info.post_process(&self.residuals, &self.settings);
+                self.solution
+                    .post_process(&self.data, &mut self.variables, &self.info, &self.settings);
+            }}
+            self.info.finalize(&mut timers);
+            self.solution.finalize(&self.info);
+            self.info.print_footer(&self.settings).unwrap();
+            self.timers.replace(timers);
+            return;
+        }
 
         timeit! {timers => "solve"; {
 

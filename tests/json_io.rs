@@ -2,6 +2,43 @@
 
 #[cfg(feature = "serde")]
 #[test]
+fn test_json_presolve_infeasible() {
+    use clarabel::{algebra::*, solver::*};
+    use std::io::Seek;
+
+    let P = CscMatrix::identity(1);
+    let A = CscMatrix::from(&[[1.], [1.], [-1.]]);
+    let b = [1., f64::INFINITY, -2.];
+    let settings = DefaultSettingsBuilder::default()
+        .verbose(false)
+        .build()
+        .unwrap();
+    let mut solver =
+        DefaultSolver::new(&P, &[3.], &A, &b, &[NonnegativeConeT(3)], settings.clone()).unwrap();
+    solver.solve();
+    let mut file = tempfile::tempfile().unwrap();
+    solver.save_to_file(&mut file).unwrap();
+    file.rewind().unwrap();
+    let mut loaded = DefaultSolver::<f64>::load_from_file(&mut file, None).unwrap();
+    assert_eq!(loaded.solution.x.len(), 1);
+    loaded.solve();
+    assert_eq!(loaded.solution.status, SolverStatus::PrimalInfeasible);
+    assert_eq!(loaded.solution.iterations, 0);
+    assert_eq!(loaded.solution.z, vec![1., 0., 1.]);
+
+    file.rewind().unwrap();
+    let mut settings = settings;
+    settings.presolve_enable = false;
+    settings.equilibrate_enable = false;
+    let loaded = DefaultSolver::<f64>::load_from_file(&mut file, Some(settings)).unwrap();
+    assert_eq!(loaded.data.P.nzval, P.nzval);
+    assert_eq!(loaded.data.q, [3.]);
+    assert_eq!(loaded.data.A.nzval, A.nzval);
+    assert_eq!(loaded.data.b, [1., clarabel::get_infinity(), -2.]);
+}
+
+#[cfg(feature = "serde")]
+#[test]
 fn test_json_io() {
     use clarabel::{algebra::*, solver::*};
     use std::io::{Seek, SeekFrom};

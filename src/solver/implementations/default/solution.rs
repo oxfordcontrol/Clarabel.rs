@@ -72,6 +72,21 @@ where
         info: &DefaultInfo<T>,
         settings: &DefaultSettings<T>,
     ) {
+        if let Some(ref presolver) = data.presolver {
+            if let Some(ref cert) = presolver.infeasibility_certificate {
+                self.status = SolverStatus::PrimalInfeasible;
+                self.obj_val = T::nan();
+                self.obj_val_dual = T::nan();
+                self.iterations = 0;
+                self.r_prim = T::nan();
+                self.r_dual = T::nan();
+                self.x.fill(T::zero());
+                self.s.fill(T::zero());
+                self.z.copy_from(cert);
+                return;
+            }
+        }
+
         self.status = info.status;
         let is_infeasible = info.status.is_infeasible();
 

@@ -180,7 +180,11 @@ pub struct DefaultSettings<T: FloatT> {
     #[builder(default = "(5.0).as_T()")]
     pub iterative_refinement_stop_ratio: T,
 
-    ///enable presolve constraint reduction
+    /// Enable constraint reduction and linear infeasibility checks.
+    /// A verified certificate ends the solve at iteration zero. Changing
+    /// `tol_feas`, `tol_infeas_abs`, or `tol_infeas_rel` in this state repeats
+    /// setup from the retained, unscaled model. A data update completes the
+    /// skipped setup without repeating the infeasibility checks.
     #[builder(default = "true")]
     pub presolve_enable: bool,
 
