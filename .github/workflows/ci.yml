@@ -21,6 +21,9 @@ jobs:
     - name: rust version info
       run: cargo --version
       
+    - name: Compiler check without default features
+      run: cargo check --verbose --no-default-features
+
     - name: Build
       run: cargo build --verbose --features sdp-accelerate,faer-sparse,serde
       
