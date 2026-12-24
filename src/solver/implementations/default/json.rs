@@ -46,6 +46,16 @@ where
         json_data.A.lrscale(einv, dinv);
         json_data.b.hadamard(einv);
 
+        // Certified problems retain even dropped rows. JSON has no infinity,
+        // so encode their unbounded RHS using the original solver threshold.
+        if let Some(presolver) = self.data.presolver.as_ref().filter(|p| p.is_infeasible()) {
+            for bi in &mut json_data.b {
+                if *bi == T::infinity() {
+                    *bi = presolver.infbound.as_T();
+                }
+            }
+        }
+
         // sanitize settings to remove values that
         // can't be serialized, i.e. infs
         sanitize_settings(&mut json_data.settings);

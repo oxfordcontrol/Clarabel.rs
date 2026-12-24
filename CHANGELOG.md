@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 Version numbering in this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).  We aim to keep the core solver functionality and minor releases in sync between the Rust/Python and Julia implementations.  Small fixes that affect one implementation only may result in the patch release versions differing.
 
+## [Unreleased]
+
+### Rust-specific changes
+
+- Presolve detects primal infeasibility from empty rows, variable bounds and row activities, and returns a verified certificate without running the interior point method. Enabled by default through `presolve_enable`.
+
+
 ## [0.11.1] - 2025-11-06
 
 ### Rust-specific changes

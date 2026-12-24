@@ -1,5 +1,6 @@
 #![allow(non_snake_case)]
 use crate::algebra::*;
+use crate::solver::core::traits::ProblemData;
 use crate::solver::DefaultSolver;
 use core::iter::{zip, Zip};
 use core::slice::Iter;
@@ -65,6 +66,10 @@ where
     /// See also `is_data_update_allowed()`.
     ///
     /// </div>
+    ///
+    /// If presolve proved the original problem infeasible without modifying its
+    /// structure, updates are still accepted. The first one completes the setup
+    /// that presolve skipped, and later solves use the interior point method.
     pub fn update_data<
         DataP: MatrixProblemDataUpdate<T>,
         Dataq: VectorProblemDataUpdate<T>,
@@ -99,7 +104,7 @@ where
         &mut self,
         data: &Data,
     ) -> Result<(), DataUpdateError> {
-        self.check_data_update_allowed()?;
+        self.prepare_data_update()?;
         let d = &self.data.equilibration.d;
         let c = self.data.equilibration.c;
         data.update_matrix(&mut self.data.P, d, d, Some(c))?;
@@ -122,7 +127,7 @@ where
         &mut self,
         data: &Data,
     ) -> Result<(), DataUpdateError> {
-        self.check_data_update_allowed()?;
+        self.prepare_data_update()?;
         let d = &self.data.equilibration.d;
         let e = &self.data.equilibration.e;
         data.update_matrix(&mut self.data.A, e, d, None)?;
@@ -136,7 +141,7 @@ where
         &mut self,
         data: &Data,
     ) -> Result<(), DataUpdateError> {
-        self.check_data_update_allowed()?;
+        self.prepare_data_update()?;
         let d = &self.data.equilibration.d;
         let c = self.data.equilibration.c;
         data.update_vector(&mut self.data.q, d, Some(c))?;
@@ -152,7 +157,7 @@ where
         &mut self,
         data: &Data,
     ) -> Result<(), DataUpdateError> {
-        self.check_data_update_allowed()?;
+        self.prepare_data_update()?;
         let e = &self.data.equilibration.e;
         data.update_vector(&mut self.data.b, e, None)?;
 
@@ -162,21 +167,31 @@ where
         Ok(())
     }
 
+    // A problem certified infeasible by presolve has no KKT system to update,
+    // so finish its setup first. Presolve is not repeated on updated data.
+    fn prepare_data_update(&mut self) -> Result<(), DataUpdateError> {
+        self.check_data_update_allowed()?;
+        if self.data.is_presolve_infeasible() {
+            self.resume_setup();
+        }
+        Ok(())
+    }
+
     fn check_data_update_allowed(&self) -> Result<(), DataUpdateError> {
         if self.data.is_presolved() {
             return Err(DataUpdateError::PresolveIsActive);
         }
-        if self.data.is_dropped_zeros() {
+        if self.data.is_dropped_zeros(&self.settings) {
             return Err(DataUpdateError::DroppedStructuralZeros);
         }
         #[cfg(feature = "sdp")]
-        if self.data.is_chordal_decomposed() {
+        if self.data.is_chordal_decomposed(&self.settings) {
             return Err(DataUpdateError::ChordalDecompositionIsActive);
         }
         Ok(())
     }
 
-    /// Returns `true` if problem structure has been modified by
+    /// Returns `true` if problem structure has not been modified by
     /// presolving, zero dropping or chordal decomposition
     pub fn is_data_update_allowed(&self) -> bool {
         self.check_data_update_allowed().is_ok()

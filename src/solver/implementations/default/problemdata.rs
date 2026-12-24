@@ -61,6 +61,18 @@ where
         cones: &[SupportedConeT<T>],
         settings: &DefaultSettings<T>,
     ) -> Self {
+        Self::new_with_infbound(P, q, A, b, cones, settings, crate::get_infinity())
+    }
+
+    pub(crate) fn new_with_infbound(
+        P: &CscMatrix<T>,
+        q: &[T],
+        A: &CscMatrix<T>,
+        b: &[T],
+        cones: &[SupportedConeT<T>],
+        settings: &DefaultSettings<T>,
+        infbound: f64,
+    ) -> Self {
         // clean up the cones by consolidating repeated NNs,
         // eliminate empty cones, transform singletons etc
         // this makes a locally owned copy of the cones
@@ -76,15 +88,19 @@ where
         let mut b_new: Option<Vec<T>> = None;
         let mut cones_new: Option<Vec<SupportedConeT<T>>> = None;
 
+        // presolve : return nothing if disabled or neither reduced nor infeasible
+        // --------------------------------------
+        let presolver = try_presolver(A, b, &cones, settings, infbound);
+
+        // Keep certified problems unscaled and in original row order for JSON
+        // round trips and any later setup with different tolerances.
+        let infeasible = presolver.as_ref().is_some_and(|p| p.is_infeasible());
+
         if !P.is_triu() {
             P_new = Some(P.to_triu());
         }
 
-        // presolve : return nothing if disabled or no reduction
-        // --------------------------------------
-        let presolver = try_presolver(A, b, &cones, settings);
-
-        if let Some(ref presolver) = presolver {
+        if let Some(presolver) = presolver.as_ref().filter(|p| !p.is_infeasible()) {
             let (_A_new, _b_new, _cones_new) = presolver.presolve(A, b, &cones);
             (A_new, b_new, cones_new) = (Some(_A_new), Some(_b_new), Some(_cones_new));
         }
@@ -92,7 +108,11 @@ where
         // chordal decomposition : return nothing if disabled or no decomp
         // --------------------------------------
         #[cfg(feature = "sdp")]
-        let mut chordal_info = try_chordal_info(A, b, &cones, settings);
+        let mut chordal_info = if infeasible {
+            None
+        } else {
+            try_chordal_info(A, b, &cones, settings)
+        };
         #[cfg(feature = "sdp")]
         if let Some(ref mut chordal_info) = chordal_info {
             let (_P_new, _q_new, _A_new, _b_new, _cones_new) = chordal_info.decomp_augment(
@@ -123,12 +143,11 @@ where
         // cones was already copied, so can just pass through without cloning
         let cones_new = cones_new.unwrap_or(cones);
 
-        //cap entries in b at INFINITY.  This is important
-        //for inf values that were not in a reduced cone
-        //this is not considered part of the "presolve", so
-        //can always happen regardless of user settings
-        let infbound = crate::get_infinity().as_T();
-        b_new.scalarop(|x| T::min(x, infbound));
+        // Cap the IPM's RHS, not the input to a future presolve pass.
+        if !infeasible {
+            let infbound = infbound.as_T();
+            b_new.scalarop(|x| T::min(x, infbound));
+        }
 
         // this ensures m is the *reduced* size m
         let (m, n) = A_new.size();
@@ -138,7 +157,7 @@ where
         // once a proper presolver is implemented, since it might
         // be preferable to dropzeros then presolve
         let mut dropped_zeros = 0;
-        if settings.input_sparse_dropzeros {
+        if !infeasible && settings.input_sparse_dropzeros {
             dropped_zeros += P_new.dropzeros() + A_new.dropzeros();
         }
 
@@ -199,22 +218,45 @@ where
     // data updating not supported following presolve
     //reduction or chordal decomposition
     pub(crate) fn is_presolved(&self) -> bool {
-        self.presolver.is_some()
+        self.presolver.as_ref().is_some_and(|p| p.is_reduced())
     }
 
     // data updating not supported if structural zeros
     // have been eliminated
-    pub(crate) fn is_dropped_zeros(&self) -> bool {
+    pub(crate) fn is_dropped_zeros(&self, settings: &DefaultSettings<T>) -> bool {
+        if self.is_presolve_infeasible() {
+            // not dropped yet, but would be when setup resumes
+            return settings.input_sparse_dropzeros
+                && (self.P.nzval.iter().chain(&self.A.nzval)).any(|&v| v == T::zero());
+        }
         self.dropped_zeros != 0
     }
 
-    #[allow(dead_code)]
-    pub(crate) fn is_chordal_decomposed(&self) -> bool {
-        #[cfg(feature = "sdp")]
-        if self.chordal_info.is_some() {
-            return true;
+    #[cfg(feature = "sdp")]
+    pub(crate) fn is_chordal_decomposed(&self, settings: &DefaultSettings<T>) -> bool {
+        if self.is_presolve_infeasible() {
+            // not decomposed yet, but would be when setup resumes
+            return try_chordal_info(&self.A, &self.b, &self.cones, settings).is_some();
         }
-        false
+        self.chordal_info.is_some()
+    }
+
+    pub(crate) fn presolve_infeasibility_residual(&self) -> Option<T> {
+        self.presolver
+            .as_ref()
+            .filter(|p| p.is_infeasible())
+            .map(|p| p.infeasibility_residual)
+    }
+
+    pub(crate) fn presolve_needs_rebuild(
+        &self,
+        old: &DefaultSettings<T>,
+        new: &DefaultSettings<T>,
+    ) -> bool {
+        self.is_presolve_infeasible()
+            && (old.tol_feas != new.tol_feas
+                || old.tol_infeas_abs != new.tol_infeas_abs
+                || old.tol_infeas_rel != new.tol_infeas_rel)
     }
 }
 
@@ -225,6 +267,10 @@ where
     type V = DefaultVariables<T>;
     type C = CompositeCone<T>;
     type SE = DefaultSettings<T>;
+
+    fn is_presolve_infeasible(&self) -> bool {
+        self.presolver.as_ref().is_some_and(|p| p.is_infeasible())
+    }
 
     fn equilibrate(&mut self, cones: &CompositeCone<T>, settings: &DefaultSettings<T>) {
         let data = self;
@@ -385,6 +431,7 @@ fn try_presolver<T>(
     b: &[T],
     cones: &[SupportedConeT<T>],
     settings: &DefaultSettings<T>,
+    infbound: f64,
 ) -> Option<Presolver<T>>
 where
     T: FloatT,
@@ -393,9 +440,9 @@ where
         return None;
     }
 
-    let presolver = Presolver::new(A, b, cones, settings);
+    let presolver = Presolver::new(A, b, cones, settings, infbound);
 
-    if !presolver.is_reduced() {
+    if !presolver.is_reduced() && !presolver.is_infeasible() {
         return None;
     }
 

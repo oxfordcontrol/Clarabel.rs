@@ -27,6 +27,11 @@ pub trait ProblemData<T: FloatT> {
 
     /// Equilibrate internal data before solver starts.
     fn equilibrate(&mut self, cones: &Self::C, settings: &Self::SE);
+
+    /// Returns `true` if presolve proved the problem primal infeasible.
+    fn is_presolve_infeasible(&self) -> bool {
+        false
+    }
 }
 
 /// Variables for a conic optimization problem.

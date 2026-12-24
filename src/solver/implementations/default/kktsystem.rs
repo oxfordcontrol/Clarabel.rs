@@ -13,9 +13,13 @@ use crate::algebra::*;
 
 type BoxedKKTSolver<T> = Box<dyn KKTSolver<T> + Send + Sync>;
 
-/// Standard-form solver type implementing the [`KKTSystem`](crate::solver::core::traits::KKTSystem) trait
+/// Standard-form solver type implementing the [`KKTSystem`](crate::solver::core::traits::KKTSystem) trait.
+///
+/// When presolve proves primal infeasibility, `DefaultSolver` leaves the
+/// internal linear solver and KKT workspaces unallocated (`kktsolver = None`);
+/// [`KKTSystem`] solve/update methods are only valid on initialized solvers.
 pub struct DefaultKKTSystem<T> {
-    kktsolver: BoxedKKTSolver<T>,
+    kktsolver: Option<BoxedKKTSolver<T>>,
 
     // solution vector for constant part of KKT solves
     x1: Vec<T>,
@@ -35,6 +39,20 @@ impl<T> DefaultKKTSystem<T>
 where
     T: FloatT,
 {
+    /// Create an empty KKT system when presolve has already proved infeasibility
+    pub(crate) fn new_empty() -> Self {
+        Self {
+            kktsolver: None,
+            x1: Vec::new(),
+            z1: Vec::new(),
+            x2: Vec::new(),
+            z2: Vec::new(),
+            workx: Vec::new(),
+            workz: Vec::new(),
+            work_conic: Vec::new(),
+        }
+    }
+
     /// Create a new KKT system solver
     pub fn new(
         data: &DefaultProblemData<T>,
@@ -46,7 +64,7 @@ where
         //here we allow scope for different KKT solvers, e.g.
         //direct vs indirect, different QR based direct methods
         //etc.   For now, we only have direct / LDL based
-        let kktsolver = if settings.direct_kkt_solver {
+        let kktsolver: BoxedKKTSolver<T> = if settings.direct_kkt_solver {
             Box::new(DirectLDLKKTSolver::<T>::new(
                 &data.P,
                 &data.A,
@@ -75,7 +93,7 @@ where
         let work_conic = vec![T::zero(); m];
 
         Self {
-            kktsolver,
+            kktsolver: Some(kktsolver),
             x1,
             z1,
             x2,
@@ -92,7 +110,9 @@ where
     T: FloatT,
 {
     fn linear_solver_info(&self) -> LinearSolverInfo {
-        self.kktsolver.linear_solver_info()
+        self.kktsolver
+            .as_ref()
+            .map_or_else(LinearSolverInfo::default, |s| s.linear_solver_info())
     }
 }
 
@@ -112,7 +132,11 @@ where
         settings: &DefaultSettings<T>,
     ) -> bool {
         // update the linear solver with new cones
-        let is_success = self.kktsolver.update(cones, settings.core());
+        let is_success = self
+            .kktsolver
+            .as_mut()
+            .expect("KKT solver not initialized")
+            .update(cones, settings.core());
 
         if !is_success {
             return is_success;
@@ -159,8 +183,9 @@ where
 
         // ---------------------------------------------------
         // this solves the variable part of reduced KKT system
-        self.kktsolver.setrhs(workx, workz);
-        let is_success = self.kktsolver.solve(Some(x1), Some(z1), settings.core());
+        let kktsolver = self.kktsolver.as_mut().expect("KKT solver not initialized");
+        kktsolver.setrhs(workx, workz);
+        let is_success = kktsolver.solve(Some(x1), Some(z1), settings.core());
         if !is_success {
             return false;
         }
@@ -215,6 +240,7 @@ where
         settings: &DefaultSettings<T>,
     ) -> bool {
         let mut is_success;
+        let kktsolver = self.kktsolver.as_mut().expect("KKT solver not initialized");
 
         if data.P.nnz() == 0 {
             // LP initialization
@@ -222,8 +248,8 @@ where
             // zero out any sparse cone variables at end
             self.workx.fill(T::zero());
             self.workz.copy_from(&data.b);
-            self.kktsolver.setrhs(&self.workx, &self.workz);
-            is_success = self.kktsolver.solve(
+            kktsolver.setrhs(&self.workx, &self.workz);
+            is_success = kktsolver.solve(
                 Some(&mut variables.x),
                 Some(&mut variables.s),
                 settings.core(),
@@ -239,16 +265,14 @@ where
             self.workx.axpby(-T::one(), &data.q, T::zero());
             self.workz.fill(T::zero());
 
-            self.kktsolver.setrhs(&self.workx, &self.workz);
-            is_success = self
-                .kktsolver
-                .solve(None, Some(&mut variables.z), settings.core());
+            kktsolver.setrhs(&self.workx, &self.workz);
+            is_success = kktsolver.solve(None, Some(&mut variables.z), settings.core());
         } else {
             //QP initialization
             self.workx.scalarop_from(|q| -q, &data.q);
             self.workz.copy_from(&data.b);
-            self.kktsolver.setrhs(&self.workx, &self.workz);
-            is_success = self.kktsolver.solve(
+            kktsolver.setrhs(&self.workx, &self.workz);
+            is_success = kktsolver.solve(
                 Some(&mut variables.x),
                 Some(&mut variables.z),
                 settings.core(),
@@ -269,19 +293,24 @@ where
         settings: &DefaultSettings<T>,
     ) -> bool {
         self.workx.axpby(-T::one(), &data.q, T::zero()); //workx .= -q
-        self.kktsolver.setrhs(&self.workx, &data.b);
-        let is_success =
-            self.kktsolver
-                .solve(Some(&mut self.x2), Some(&mut self.z2), settings.core());
+        let kktsolver = self.kktsolver.as_mut().expect("KKT solver not initialized");
+        kktsolver.setrhs(&self.workx, &data.b);
+        let is_success = kktsolver.solve(Some(&mut self.x2), Some(&mut self.z2), settings.core());
 
         is_success
     }
 
     pub(crate) fn update_P(&mut self, P: &CscMatrix<T>) {
-        self.kktsolver.update_P(P);
+        self.kktsolver
+            .as_mut()
+            .expect("KKT solver not initialized")
+            .update_P(P);
     }
 
     pub(crate) fn update_A(&mut self, A: &CscMatrix<T>) {
-        self.kktsolver.update_A(A);
+        self.kktsolver
+            .as_mut()
+            .expect("KKT solver not initialized")
+            .update_A(A);
     }
 }
