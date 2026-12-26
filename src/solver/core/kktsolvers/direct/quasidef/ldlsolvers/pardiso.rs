@@ -195,13 +195,16 @@ impl MKLPardisoDirectLDLSolver {
             index32,
         };
 
-        solver.initialize(KKT, Dsigns, settings, perm);
+        // NB: must be set before initialize, since the thread count
+        // can't change between the analysis and factorization phases
         let nthreads = settings.max_threads as i32;
 
         if nthreads > 0 {
             // manually set if not configured as auto select
             solver.ps.set_num_threads(nthreads).unwrap();
         }
+
+        solver.initialize(KKT, Dsigns, settings, perm);
 
         solver
     }
