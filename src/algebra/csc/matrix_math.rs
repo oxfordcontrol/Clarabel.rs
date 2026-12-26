@@ -275,69 +275,101 @@ fn _csc_axpby_N<T: FloatT>(A: &CscMatrix<T>, y: &mut [T], x: &[T], a: T, b: T) {
     }
 
     assert_eq!(A.nzval.len(), *A.colptr.last().unwrap());
+    assert_eq!(A.rowval.len(), A.nzval.len());
     assert_eq!(x.len(), A.n);
+    assert!(A.colptr.len() > A.n);
 
-    //y += A*x
-    if a == T::one() {
-        for (j, xj) in x.iter().enumerate().take(A.n) {
-            for i in A.colptr[j]..A.colptr[j + 1] {
-                y[A.rowval[i]] += A.nzval[i] * *xj;
-            }
-        }
-    } else if a == -T::one() {
-        for (j, xj) in x.iter().enumerate().take(A.n) {
-            for i in A.colptr[j]..A.colptr[j + 1] {
-                y[A.rowval[i]] -= A.nzval[i] * *xj;
-            }
-        }
-    } else {
-        for (j, xj) in x.iter().enumerate().take(A.n) {
-            for i in A.colptr[j]..A.colptr[j + 1] {
-                y[A.rowval[i]] += a * A.nzval[i] * *xj;
-            }
+    //y += a*A*x
+    for (col_win, &xj) in zip(A.colptr[..=A.n].windows(2), x) {
+        let (first, last) = (col_win[0], col_win[1]);
+        let rows = &A.rowval[first..last];
+        let vals = &A.nzval[first..last];
+        let axj = a * xj;
+        for (&row, &val) in zip(rows, vals) {
+            y[row] += val * axj;
         }
     }
+}
+
+#[inline(always)]
+fn _csc_col_dot<T: FloatT>(vals: &[T], rows: &[usize], x: &[T]) -> T {
+    if vals.len() < 4 {
+        let mut sum = T::zero();
+        for (&v, &r) in zip(vals, rows) {
+            sum += v * x[r];
+        }
+        return sum;
+    }
+
+    let v_chunks = vals.chunks_exact(4);
+    let r_chunks = rows.chunks_exact(4);
+    let v_rem = v_chunks.remainder();
+    let r_rem = r_chunks.remainder();
+
+    let mut s0 = T::zero();
+    let mut s1 = T::zero();
+    let mut s2 = T::zero();
+    let mut s3 = T::zero();
+
+    for (vc, rc) in zip(v_chunks, r_chunks) {
+        s0 += vc[0] * x[rc[0]];
+        s1 += vc[1] * x[rc[1]];
+        s2 += vc[2] * x[rc[2]];
+        s3 += vc[3] * x[rc[3]];
+    }
+
+    let mut sum = (s0 + s1) + (s2 + s3);
+    for (&v, &r) in zip(v_rem, r_rem) {
+        sum += v * x[r];
+    }
+    sum
 }
 
 // sparse matrix-vector multiply, transposed
 #[allow(non_snake_case)]
 fn _csc_axpby_T<T: FloatT>(A: &CscMatrix<T>, y: &mut [T], x: &[T], a: T, b: T) {
-    //first do the b*y part
-    if b.is_zero() {
-        y.fill(T::zero());
-    } else if b == T::one() {
-    } else if b == -T::one() {
-        y.negate();
-    } else {
-        y.scale(b);
-    }
-
-    // if a is zero, we're done
+    // if a is zero, we only need the b*y part
     if a.is_zero() {
+        if b.is_zero() {
+            y.fill(T::zero());
+        } else if b == T::one() {
+        } else if b == -T::one() {
+            y.negate();
+        } else {
+            y.scale(b);
+        }
         return;
     }
 
     assert_eq!(A.nzval.len(), *A.colptr.last().unwrap());
+    assert_eq!(A.rowval.len(), A.nzval.len());
     assert_eq!(x.len(), A.m);
 
-    //y += A*x
-    if a == T::one() {
-        for (j, yj) in y.iter_mut().enumerate().take(A.n) {
-            for k in A.colptr[j]..A.colptr[j + 1] {
-                *yj += A.nzval[k] * x[A.rowval[k]];
-            }
-        }
-    } else if a == -T::one() {
-        for (j, yj) in y.iter_mut().enumerate().take(A.n) {
-            for k in A.colptr[j]..A.colptr[j + 1] {
-                *yj -= A.nzval[k] * x[A.rowval[k]];
-            }
+    let ncols = y.len().min(A.n);
+    assert!(A.colptr.len() > ncols);
+
+    let col_windows = A.colptr[..=ncols].windows(2);
+
+    //y = a*A'*x + b*y
+    if b.is_zero() {
+        y[ncols..].fill(T::zero());
+        for (col_win, yj) in zip(col_windows, &mut y[..ncols]) {
+            let (first, last) = (col_win[0], col_win[1]);
+            let dot = _csc_col_dot(&A.nzval[first..last], &A.rowval[first..last], x);
+            *yj = a * dot;
         }
     } else {
-        for (j, yj) in y.iter_mut().enumerate().take(A.n) {
-            for k in A.colptr[j]..A.colptr[j + 1] {
-                *yj += a * A.nzval[k] * x[A.rowval[k]];
-            }
+        if b == T::one() {
+        } else if b == -T::one() {
+            y.negate();
+        } else {
+            y.scale(b);
+        }
+
+        for (col_win, yj) in zip(col_windows, &mut y[..ncols]) {
+            let (first, last) = (col_win[0], col_win[1]);
+            let dot = _csc_col_dot(&A.nzval[first..last], &A.rowval[first..last], x);
+            *yj += a * dot;
         }
     }
 }

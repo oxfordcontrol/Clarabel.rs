@@ -247,6 +247,161 @@ fn test_gemv() {
 }
 
 #[test]
+fn test_gemv_unrolled_lengths_and_scalars() {
+    // Column lengths covering empty, < 4 fast path, exact 4-multiples, and all mod-4 remainders.
+    let col_lens = [0usize, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 15, 16, 17];
+    let m = 20usize;
+    let n = col_lens.len();
+
+    let mut colptr = Vec::with_capacity(n + 1);
+    let mut rowval = Vec::new();
+    let mut nzval = Vec::new();
+    colptr.push(0);
+    for (j, &len) in col_lens.iter().enumerate() {
+        for r in 0..len {
+            let row = (r + j) % m;
+            rowval.push(row);
+            // Exact integers so floating-point arithmetic has zero rounding error
+            let v =
+                ((j as i32 + 1) * (r as i32 + 2) * if (r + j) % 2 == 0 { 1 } else { -1 }) as f64;
+            nzval.push(v);
+        }
+        colptr.push(rowval.len());
+    }
+    let A = CscMatrix::new(m, n, colptr, rowval, nzval);
+
+    let x_t: Vec<f64> = (0..m).map(|i| (i as i32 - 7) as f64).collect();
+    let y0_t: Vec<f64> = (0..n).map(|j| ((j as i32) * 3 - 10) as f64).collect();
+    let x_n: Vec<f64> = (0..n).map(|j| (j as i32 - 5) as f64).collect();
+    let y0_n: Vec<f64> = (0..m).map(|i| ((i as i32) * 2 - 9) as f64).collect();
+
+    let scalars = [
+        (0.0, 0.0),
+        (0.0, 1.0),
+        (0.0, -1.0),
+        (0.0, 2.5),
+        (1.0, 0.0),
+        (-1.0, 0.0),
+        (2.5, 0.0),
+        (1.0, 1.0),
+        (-1.0, -1.0),
+        (2.5, -3.5),
+    ];
+
+    for &(a, b) in &scalars {
+        // Transpose: y = a * A^T * x + b * y
+        let mut y = y0_t.clone();
+        A.t().gemv(&mut y, &x_t, a, b);
+
+        let mut expected_t = vec![0.0; n];
+        for j in 0..n {
+            let mut dot = 0.0;
+            for k in A.colptr[j]..A.colptr[j + 1] {
+                dot += A.nzval[k] * x_t[A.rowval[k]];
+            }
+            expected_t[j] = b * y0_t[j] + a * dot;
+        }
+        assert_eq!(y, expected_t, "A.t().gemv mismatch for a={a}, b={b}");
+
+        // Non-transpose: y = a * A * x + b * y
+        let mut yn = y0_n.clone();
+        A.gemv(&mut yn, &x_n, a, b);
+
+        let mut expected_n: Vec<f64> = y0_n.iter().map(|&v| b * v).collect();
+        for j in 0..n {
+            for k in A.colptr[j]..A.colptr[j + 1] {
+                expected_n[A.rowval[k]] += a * A.nzval[k] * x_n[j];
+            }
+        }
+        assert_eq!(yn, expected_n, "A.gemv mismatch for a={a}, b={b}");
+    }
+
+    // Verify f32 instantiation across unrolled + tail paths
+    let A32 = CscMatrix::new(
+        m,
+        n,
+        A.colptr.clone(),
+        A.rowval.clone(),
+        A.nzval.iter().map(|&v| v as f32).collect(),
+    );
+    let x32: Vec<f32> = x_t.iter().map(|&v| v as f32).collect();
+    let mut y32: Vec<f32> = y0_t.iter().map(|&v| v as f32).collect();
+    A32.t().gemv(&mut y32, &x32, -2.0f32, 3.0f32);
+    for j in 0..n {
+        let mut dot = 0.0f32;
+        for k in A32.colptr[j]..A32.colptr[j + 1] {
+            dot += A32.nzval[k] * x32[A32.rowval[k]];
+        }
+        assert_eq!(y32[j], 3.0f32 * (y0_t[j] as f32) - 2.0f32 * dot);
+    }
+
+    // Verify trailing elements of y when y.len() > A.n are still scaled by b
+    let mut y_over = vec![4.0; n + 2];
+    A.t().gemv(&mut y_over, &x_t, 1.0, 0.0);
+    assert_eq!(y_over[n], 0.0);
+    assert_eq!(y_over[n + 1], 0.0);
+
+    let mut y_over2 = vec![4.0; n + 2];
+    A.t().gemv(&mut y_over2, &x_t, 1.0, -2.0);
+    assert_eq!(y_over2[n], -8.0);
+    assert_eq!(y_over2[n + 1], -8.0);
+}
+
+#[test]
+fn test_gemv_empty_matrix() {
+    let A0 = CscMatrix::<f64>::zeros((0, 0));
+    let mut y: Vec<f64> = vec![];
+    A0.t().gemv(&mut y, &[], 1.0, 0.0);
+    A0.gemv(&mut y, &[], 1.0, 0.0);
+
+    let A_zero_cols = CscMatrix::<f64>::zeros((3, 0));
+    let mut y_empty: Vec<f64> = vec![];
+    A_zero_cols
+        .t()
+        .gemv(&mut y_empty, &[1.0, 2.0, 3.0], -1.0, 2.0);
+    let mut y3 = vec![1.0, -2.0, 3.0];
+    A_zero_cols.gemv(&mut y3, &[], -1.0, 2.0);
+    assert_eq!(y3, vec![2.0, -4.0, 6.0]);
+}
+
+#[test]
+#[should_panic]
+fn test_gemv_t_panics_on_rowval_len_mismatch() {
+    let mut A = test_matrix_3x4();
+    A.rowval.push(0);
+    let mut y = vec![0.0; 4];
+    A.t().gemv(&mut y, &[1.0, 2.0, 3.0], 1.0, 0.0);
+}
+
+#[test]
+#[should_panic]
+fn test_gemv_n_panics_on_rowval_len_mismatch() {
+    let mut A = test_matrix_3x4();
+    A.rowval.push(0);
+    let mut y = vec![0.0; 3];
+    A.gemv(&mut y, &[1.0, 2.0, 3.0, 4.0], 1.0, 0.0);
+}
+
+#[test]
+#[should_panic]
+fn test_gemv_t_panics_on_oob_rowval() {
+    let mut A = test_matrix_3x4();
+    A.rowval[0] = 99;
+    let mut y = vec![0.0; 4];
+    A.t().gemv(&mut y, &[1.0, 2.0, 3.0], 1.0, 0.0);
+}
+
+#[test]
+#[should_panic]
+fn test_gemv_t_panics_on_non_monotone_colptr() {
+    let mut A = test_matrix_3x4();
+    A.colptr[1] = 5;
+    A.colptr[2] = 3;
+    let mut y = vec![0.0; 4];
+    A.t().gemv(&mut y, &[1.0, 2.0, 3.0], 1.0, 0.0);
+}
+
+#[test]
 fn test_symv() {
     let Aup = test_matrix_4x4_triu();
     let Alo = test_matrix_4x4_tril();
