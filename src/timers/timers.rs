@@ -22,7 +22,7 @@ impl InnerTimer {
     fn reset(&mut self) {
         self.start = None;
         self.elapsed = Duration::ZERO;
-        self.subtimers.clear();
+        self.subtimers.reset();
     }
 
     fn start(&mut self) {
@@ -73,6 +73,12 @@ impl DerefMut for SubTimersMap {
 }
 
 impl SubTimersMap {
+    fn reset(&mut self) {
+        for t in self.values_mut() {
+            t.reset();
+        }
+    }
+
     fn reset_subtimer(&mut self, key: &'static str) {
         let t = self.entry(key).or_default();
         t.reset();
@@ -214,3 +220,59 @@ macro_rules! notimeit {
     }
 }
 pub(crate) use notimeit;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_reset_timer_preserves_nested_subtimers_and_zeroes_elapsed() {
+        let mut timers = Timers::default();
+
+        timeit! {timers => "setup"; {
+            std::thread::sleep(Duration::from_millis(2));
+        }}
+
+        timeit! {timers => "solve"; {
+            timeit! {timers => "IP iteration"; {
+                timeit! {timers => "kkt solve"; {
+                    std::thread::sleep(Duration::from_millis(2));
+                }}
+            }}
+        }}
+
+        let setup_before = timers.subtimers.get("setup").unwrap().elapsed();
+        let solve_cap_before = timers.subtimers.get("solve").unwrap().subtimers.capacity();
+        let ip_cap_before = timers
+            .subtimers
+            .get("solve")
+            .unwrap()
+            .subtimers
+            .get("IP iteration")
+            .unwrap()
+            .subtimers
+            .capacity();
+
+        timers.reset_timer("solve");
+
+        let solve = timers.subtimers.get("solve").unwrap();
+        assert!(solve.start.is_none());
+        assert_eq!(solve.elapsed(), Duration::ZERO);
+        assert_eq!(solve.subtimers.capacity(), solve_cap_before);
+
+        let ip = solve.subtimers.get("IP iteration").unwrap();
+        assert!(ip.start.is_none());
+        assert_eq!(ip.elapsed(), Duration::ZERO);
+        assert_eq!(ip.subtimers.capacity(), ip_cap_before);
+
+        let kkt = ip.subtimers.get("kkt solve").unwrap();
+        assert!(kkt.start.is_none());
+        assert_eq!(kkt.elapsed(), Duration::ZERO);
+
+        // Unrelated root timers are untouched.
+        assert_eq!(
+            timers.subtimers.get("setup").unwrap().elapsed(),
+            setup_before
+        );
+    }
+}
